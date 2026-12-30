@@ -209,6 +209,7 @@ def main() -> int:
     parser.add_argument("--new", action="store_true", help="Start a fresh Claude session.")
     parser.add_argument("--resume", default=None, help="Explicit session ID to resume.")
     parser.add_argument("--cwd", default=os.getcwd(), help="Workspace directory for session isolation.")
+    parser.add_argument("--task", default="", help="Short task label shown while waiting for Claude.")
     parser.add_argument("prompt", nargs="?", default=None, help="Prompt text (or read from stdin).")
     args = parser.parse_args()
 
@@ -243,6 +244,7 @@ def main() -> int:
             "status": "running",
             "model": active_model,
             "mode": mode_label,
+            "task": args.task.strip(),
             "pid": os.getpid(),
             "session_key": sfile.name,
             "ctx_pct": prev_ctx_pct,
@@ -261,6 +263,7 @@ def main() -> int:
                 "status": "running",
                 "model": active_model,
                 "mode": mode_label,
+                "task": args.task.strip(),
                 "pid": os.getpid(),
                 "session_key": sfile.name,
                 "ctx_pct": prev_ctx_pct,

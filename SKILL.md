@@ -45,10 +45,13 @@ Pick the model based on **cognitive role**, not context size:
 ~/.gemini/skills/claude/scripts/claude-ask \
   --model opus --effort high \
   [--edit] \
+  --task "<short plain-English task>" \
   --add-dir /path/to/repo <<'EOF'
 <task or prompt>
 EOF
 ```
+
+- **Waiting notice:** Right before calling `claude-ask` (and if it runs in the background), always output one crisp line in chat: `> 🔸 Waiting for Claude to <short task>…` and pass `--task "<short task>"` so the bottom status bar also shows `✳ Waiting for Claude to <short task>…` in Anthropic orange (`#D77757`).
 
 - **Sessions:** Scoped per working directory—a new chat in the same folder keeps Claude's context, while any different folder starts a fresh session. Pass `--new` to reset within the same folder.
 - **Safety:** Default is read-only (`plan`, `Read,Glob,Grep`). `--edit` enables `acceptEdits` (`Read,Glob,Grep,Edit,Write`, no headless `Bash`—Gemini runs all shell commands, builds, and tests).
