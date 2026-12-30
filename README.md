@@ -63,7 +63,7 @@ EOF
 | `--new` | Start a fresh session instead of resuming. |
 | `--resume <id>` | Resume a specific session ID. |
 
-The prompt can be given as an argument or on stdin. Sessions are scoped by both the active `agy` conversation (`ANTIGRAVITY_CONVERSATION_ID`) and working directory under `~/.cache/agy-claude/`, so every new `agy` chat or different folder starts a fresh Claude session automatically. Use `--new` to reset within the same chat. Output is Claude's reply followed by a one-line footer with the model, effort, mode, duration, and whether the session was new or resumed.
+The prompt can be given as an argument or on stdin. Sessions are scoped per working directory under `~/.cache/agy-claude/`, so a new chat in the same folder keeps Claude's context while any different folder starts a fresh session. Use `--new` to reset within the same folder. Output is Claude's reply followed by a one-line footer with the model, effort, mode, duration, and whether the session was new or resumed.
 
 ### Safety
 
