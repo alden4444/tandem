@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""Wrapper around `claude -p` with session persistence, fable->opus fallback, statusline state,
-and a Hyprland active-border tint while Claude is working."""
+"""Wrapper around `claude -p` with per-chat/folder session isolation, fallback,
+statusline state, and concurrency/cgroup throttling."""
 
 import argparse
 import fcntl
 import hashlib
 import json
 import os
-import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -19,12 +17,6 @@ from pathlib import Path
 CACHE_DIR = Path.home() / ".cache" / "agy-claude"
 STATE_FILE = CACHE_DIR / "state.json"
 SLOTS_DIR = CACHE_DIR / "slots"
-BORDER_LOCK = CACHE_DIR / "border.lock"
-BORDER_STATE = CACHE_DIR / "border.json"
-
-BORDER_OPTION = "general:col.active_border"
-BORDER_TINT = "rgb(d77757)"
-HEX_TOKEN = re.compile(r"[0-9a-fA-F]{6}|[0-9a-fA-F]{8}")
 
 DEFAULT_MAX_CONCURRENT = int(os.environ.get("CLAUDE_ASK_MAX_CONCURRENT", "2") or "2")
 DEFAULT_MEM_HIGH = os.environ.get("CLAUDE_ASK_MEM_HIGH", "3G")
@@ -41,7 +33,10 @@ FALLBACK_TRIGGERS = (
 
 
 def session_file(cwd: str) -> Path:
-    digest = hashlib.sha256(os.path.realpath(cwd).encode()).hexdigest()[:16]
+    """Scope Claude sessions to the active agy conversation AND folder so every new chat or folder starts fresh."""
+    conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID") or os.environ.get("ANTIGRAVITY_ROOT_CONVERSATION_ID") or ""
+    key = f"{conv_id}\0{os.path.realpath(cwd)}"
+    digest = hashlib.sha256(key.encode()).hexdigest()[:16]
     return CACHE_DIR / f"session-{digest}.txt"
 
 
@@ -65,64 +60,6 @@ def read_state() -> dict:
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
-
-
-class Interrupted(Exception):
-    def __init__(self, signum: int):
-        super().__init__(signum)
-        self.signum = signum
-
-
-def raise_interrupted(signum, _frame):
-    raise Interrupted(signum)
-
-
-def hyprctl(*args: str) -> subprocess.CompletedProcess | None:
-    try:
-        return subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=3)
-    except (OSError, subprocess.SubprocessError):
-        return None
-
-
-def read_border() -> str | None:
-    """Current active border as a value hyprctl accepts back, or None if unavailable."""
-    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
-        return None
-    proc = hyprctl("getoption", BORDER_OPTION, "-j")
-    if proc is None or proc.returncode != 0:
-        return None
-    try:
-        data = json.loads(proc.stdout)
-    except json.JSONDecodeError:
-        return None
-    gradient = data.get("gradient") if isinstance(data, dict) else None
-    if not gradient:
-        return None
-    tokens = [f"0x{tok}" if HEX_TOKEN.fullmatch(tok) else tok for tok in gradient.split()]
-    # Hyprland rejects an angle on a single colour ("0xAARRGGBB 0deg"), so keep only the colour.
-    if len(tokens) == 2 and tokens[1].endswith("deg"):
-        tokens = tokens[:1]
-    return " ".join(tokens)
-
-
-def set_border(value: str) -> None:
-    # Lua-config Hyprland uses `eval`; older releases only understand `keyword`.
-    proc = hyprctl("eval", f'hl.config({{ general = {{ col = {{ active_border = "{value}" }} }} }})')
-    output = "" if proc is None else (proc.stdout + proc.stderr).lower()
-    if proc is None or proc.returncode != 0 or "unknown request" in output or "error" in output:
-        hyprctl("keyword", BORDER_OPTION, value)
-
-
-def pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
 
 
 @contextmanager
@@ -154,68 +91,17 @@ def acquire_slot(max_concurrent: int = DEFAULT_MAX_CONCURRENT):
             os.close(fd)
 
 
-@contextmanager
-def tinted_border():
-    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
-        yield
-        return
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    pid = os.getpid()
-    entered = False
-    previous = {sig: signal.signal(sig, raise_interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
-    try:
-        with open(BORDER_LOCK, "a+") as lockf:
-            fcntl.flock(lockf, fcntl.LOCK_EX)
-            try:
-                bstate = json.loads(BORDER_STATE.read_text()) if BORDER_STATE.is_file() else {}
-            except (OSError, json.JSONDecodeError):
-                bstate = {}
-            pids = [p for p in bstate.get("pids", []) if isinstance(p, int) and pid_alive(p)]
-            original = bstate.get("original") if pids else read_border()
-            if original is not None:
-                if not pids:
-                    set_border(BORDER_TINT)
-                if pid not in pids:
-                    pids.append(pid)
-                BORDER_STATE.write_text(json.dumps({"original": original, "pids": pids}))
-                entered = True
-            fcntl.flock(lockf, fcntl.LOCK_UN)
-        yield
-    finally:
-        if entered:
-            with open(BORDER_LOCK, "a+") as lockf:
-                fcntl.flock(lockf, fcntl.LOCK_EX)
-                try:
-                    bstate = json.loads(BORDER_STATE.read_text()) if BORDER_STATE.is_file() else {}
-                except (OSError, json.JSONDecodeError):
-                    bstate = {}
-                pids = [p for p in bstate.get("pids", []) if isinstance(p, int) and p != pid and pid_alive(p)]
-                original = bstate.get("original")
-                if not pids:
-                    if original:
-                        set_border(original)
-                    try:
-                        BORDER_STATE.unlink()
-                    except OSError:
-                        pass
-                else:
-                    BORDER_STATE.write_text(json.dumps({"original": original, "pids": pids}))
-                fcntl.flock(lockf, fcntl.LOCK_UN)
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-
-
 def wrap_resource_limits(cmd: list[str]) -> list[str]:
-    """Throttle CPU/IO/RAM per Claude process so Hyprland and the desktop stay responsive."""
+    """Throttle CPU/IO/RAM per Claude process so the desktop stays responsive."""
     if shutil.which("systemd-run") and (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
         return [
             "systemd-run",
             "--user",
             "--scope",
             "--quiet",
-            f"-p",
+            "-p",
             f"MemoryHigh={DEFAULT_MEM_HIGH}",
-            f"-p",
+            "-p",
             f"MemoryMax={DEFAULT_MEM_MAX}",
             "-p",
             "CPUWeight=50",
@@ -324,7 +210,7 @@ def main() -> int:
     parser.add_argument("--edit", action="store_true", help="Allow Claude to edit and create files.")
     parser.add_argument("--new", action="store_true", help="Start a fresh Claude session.")
     parser.add_argument("--resume", default=None, help="Explicit session ID to resume.")
-    parser.add_argument("--cwd", default=os.getcwd(), help="Workspace key for session persistence.")
+    parser.add_argument("--cwd", default=os.getcwd(), help="Workspace directory for session isolation.")
     parser.add_argument("prompt", nargs="?", default=None, help="Prompt text (or read from stdin).")
     args = parser.parse_args()
 
@@ -347,22 +233,24 @@ def main() -> int:
     mode_label = "edit" if args.edit else "read-only"
     active_model = args.model
     fallback_note = ""
-    prev_ctx_pct = read_state().get("ctx_pct")
-
-    write_state({
-        "status": "running",
-        "model": active_model,
-        "mode": mode_label,
-        "pid": os.getpid(),
-        "ctx_pct": prev_ctx_pct,
-        "ts": int(time.time()),
-    })
+    prev_state = read_state()
+    prev_ctx_pct = prev_state.get("ctx_pct") if resume_id and prev_state.get("session_key") == sfile.name else None
 
     fallback_model = args.fallback
     if fallback_model is None and active_model not in ("opus", "sonnet"):
         fallback_model = "opus"
 
-    with acquire_slot(), tinted_border():
+    with acquire_slot():
+        write_state({
+            "status": "running",
+            "model": active_model,
+            "mode": mode_label,
+            "pid": os.getpid(),
+            "session_key": sfile.name,
+            "ctx_pct": prev_ctx_pct,
+            "ts": int(time.time()),
+        })
+
         rc, data, err_msg = invoke_claude(
             prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
         )
@@ -376,6 +264,7 @@ def main() -> int:
                 "model": active_model,
                 "mode": mode_label,
                 "pid": os.getpid(),
+                "session_key": sfile.name,
                 "ctx_pct": prev_ctx_pct,
                 "ts": int(time.time()),
             })
@@ -384,7 +273,7 @@ def main() -> int:
             )
 
     if err_msg or not isinstance(data, dict):
-        write_state({"status": "error", "model": active_model, "ts": int(time.time())})
+        write_state({"status": "error", "model": active_model, "session_key": sfile.name, "ts": int(time.time())})
         print(f"Claude error: {err_msg}", file=sys.stderr)
         return rc or 1
 
@@ -415,6 +304,7 @@ def main() -> int:
         "status": "done",
         "model": short_model_name(resolved_model),
         "mode": mode_label,
+        "session_key": sfile.name,
         "ctx_pct": ctx_pct,
         "ctx_tokens": ctx_tokens,
         "ctx_window": ctx_window,
@@ -428,9 +318,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    try:
-        raise SystemExit(main())
-    except Interrupted as exc:
-        # Border is already restored; die by the same signal so callers see the right status.
-        signal.signal(exc.signum, signal.SIG_DFL)
-        os.kill(os.getpid(), exc.signum)
+    raise SystemExit(main())

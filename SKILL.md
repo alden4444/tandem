@@ -50,7 +50,7 @@ Pick the model based on **cognitive role**, not context size:
 EOF
 ```
 
-- **Sessions:** Persists and resumes `session_id` per workspace automatically; pass `--new` for an unrelated topic.
+- **Sessions:** Scoped automatically by both `ANTIGRAVITY_CONVERSATION_ID` and working directory—so a new `agy` chat or a different folder always starts a fresh Claude session with wiped context, while follow-ups in the same chat & folder resume seamlessly. Pass `--new` to reset within the same chat.
 - **Safety:** Default is read-only (`plan`, `Read,Glob,Grep`). `--edit` enables `acceptEdits` (`Read,Glob,Grep,Edit,Write`, no headless `Bash`—Gemini runs all shell commands, builds, and tests).
 - **Errors:** If `claude-ask` exits non-zero, surface the error verbatim.
 

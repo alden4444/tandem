@@ -32,8 +32,6 @@ cd ~/tandem && ./install.sh
 
 The statusline step is optional. Copy the body of `snippets/statusline-claude.sh` into `~/.gemini/antigravity-cli/statusline.sh` and add `$seg_claude` and `$seg_claude_ctx` wherever you build your status line. While a call is running, they show a small orange `claude <model>` segment and a compact bar of Claude's context-window usage (`✳ ━───────── 8%`). The bar shows real context usage reported by `claude -p`. It is not your account's 5-hour or weekly quota, because Claude Code doesn't expose that locally.
 
-On Hyprland, `claude-ask` also tints the active window border Anthropic orange while `claude -p` runs and puts the original colour back afterwards. This also happens on errors, Ctrl+C, and SIGTERM.
-
 ## How it routes
 
 | Route | Used for |
@@ -65,7 +63,7 @@ EOF
 | `--new` | Start a fresh session instead of resuming. |
 | `--resume <id>` | Resume a specific session ID. |
 
-The prompt can be given as an argument or on stdin. Sessions are saved per working directory under `~/.cache/agy-claude/` and resumed automatically, so use `--new` when you switch to an unrelated topic. Output is Claude's reply followed by a one-line footer with the model, effort, mode, duration, and whether the session was new or resumed.
+The prompt can be given as an argument or on stdin. Sessions are scoped by both the active `agy` conversation (`ANTIGRAVITY_CONVERSATION_ID`) and working directory under `~/.cache/agy-claude/`, so every new `agy` chat or different folder starts a fresh Claude session automatically. Use `--new` to reset within the same chat. Output is Claude's reply followed by a one-line footer with the model, effort, mode, duration, and whether the session was new or resumed.
 
 ### Safety
 
