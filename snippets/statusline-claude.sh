@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Optional snippet for ~/.gemini/antigravity-cli/statusline.sh
-# Shows a muted terracotta-orange (#e08a58) indicator while Claude runs and for 120s after.
+# Shows an Anthropic-orange (#D77757) glyph + model while Claude runs and for 120s after.
 
-C_CLAUDE=$'\033[38;2;224;138;88m'
+C_CLAUDE=$'\033[38;2;215;119;87m'
 C_MUTED=$'\033[38;5;245m'
 C_RESET=$'\033[0m'
 
@@ -17,9 +17,11 @@ if [[ -f "$claude_state" ]]; then
         c_ts="${c_fields[3]:-0}"
         now_ts=$(date +%s)
         if [[ "$c_status" == "running" && "$c_pid" =~ ^[0-9]+$ && "$c_pid" -gt 0 ]] && kill -0 "$c_pid" 2>/dev/null; then
-            seg_claude="${C_CLAUDE}claude${C_MUTED} ${c_model}…${C_RESET}"
+            c_frames=(· ✢ ✳ ✶ ✻ ✽ ✻ ✶ ✳ ✢)
+            c_glyph="${c_frames[$(( now_ts % ${#c_frames[@]} ))]}"
+            seg_claude="${C_CLAUDE}${c_glyph} claude${C_MUTED} ${c_model}${C_RESET}"
         elif [[ "$c_status" == "done" && "$c_ts" =~ ^[0-9]+$ && $(( now_ts - c_ts )) -le 120 ]]; then
-            seg_claude="${C_CLAUDE}claude${C_MUTED} ${c_model}${C_RESET}"
+            seg_claude="${C_CLAUDE}✳ claude${C_MUTED} ${c_model}${C_RESET}"
         fi
     fi
 fi
