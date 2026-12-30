@@ -3,6 +3,7 @@
 and a Hyprland active-border tint while Claude is working."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -17,10 +18,17 @@ from pathlib import Path
 
 CACHE_DIR = Path.home() / ".cache" / "agy-claude"
 STATE_FILE = CACHE_DIR / "state.json"
+SLOTS_DIR = CACHE_DIR / "slots"
+BORDER_LOCK = CACHE_DIR / "border.lock"
+BORDER_STATE = CACHE_DIR / "border.json"
 
 BORDER_OPTION = "general:col.active_border"
 BORDER_TINT = "rgb(d77757)"
 HEX_TOKEN = re.compile(r"[0-9a-fA-F]{6}|[0-9a-fA-F]{8}")
+
+DEFAULT_MAX_CONCURRENT = int(os.environ.get("CLAUDE_ASK_MAX_CONCURRENT", "2") or "2")
+DEFAULT_MEM_HIGH = os.environ.get("CLAUDE_ASK_MEM_HIGH", "3G")
+DEFAULT_MEM_MAX = os.environ.get("CLAUDE_ASK_MEM_MAX", "5G")
 
 FALLBACK_TRIGGERS = (
     "spend limit",
@@ -105,20 +113,123 @@ def set_border(value: str) -> None:
         hyprctl("keyword", BORDER_OPTION, value)
 
 
+def pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
 @contextmanager
-def tinted_border():
-    original = read_border()
-    if original is None:
+def acquire_slot(max_concurrent: int = DEFAULT_MAX_CONCURRENT):
+    """Cap concurrent `claude -p` instances so parallel agy windows don't thrash RAM."""
+    if max_concurrent <= 0:
         yield
         return
-    previous = {sig: signal.signal(sig, raise_interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
+    SLOTS_DIR.mkdir(parents=True, exist_ok=True)
+    fd = None
+    while fd is None:
+        for idx in range(max_concurrent):
+            path = SLOTS_DIR / f"slot-{idx}.lock"
+            cand = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+            try:
+                fcntl.flock(cand, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fd = cand
+                break
+            except BlockingIOError:
+                os.close(cand)
+        if fd is None:
+            time.sleep(0.25)
     try:
-        set_border(BORDER_TINT)
         yield
     finally:
-        set_border(original)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def tinted_border():
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
+        yield
+        return
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    pid = os.getpid()
+    entered = False
+    previous = {sig: signal.signal(sig, raise_interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        with open(BORDER_LOCK, "a+") as lockf:
+            fcntl.flock(lockf, fcntl.LOCK_EX)
+            try:
+                bstate = json.loads(BORDER_STATE.read_text()) if BORDER_STATE.is_file() else {}
+            except (OSError, json.JSONDecodeError):
+                bstate = {}
+            pids = [p for p in bstate.get("pids", []) if isinstance(p, int) and pid_alive(p)]
+            original = bstate.get("original") if pids else read_border()
+            if original is not None:
+                if not pids:
+                    set_border(BORDER_TINT)
+                if pid not in pids:
+                    pids.append(pid)
+                BORDER_STATE.write_text(json.dumps({"original": original, "pids": pids}))
+                entered = True
+            fcntl.flock(lockf, fcntl.LOCK_UN)
+        yield
+    finally:
+        if entered:
+            with open(BORDER_LOCK, "a+") as lockf:
+                fcntl.flock(lockf, fcntl.LOCK_EX)
+                try:
+                    bstate = json.loads(BORDER_STATE.read_text()) if BORDER_STATE.is_file() else {}
+                except (OSError, json.JSONDecodeError):
+                    bstate = {}
+                pids = [p for p in bstate.get("pids", []) if isinstance(p, int) and p != pid and pid_alive(p)]
+                original = bstate.get("original")
+                if not pids:
+                    if original:
+                        set_border(original)
+                    try:
+                        BORDER_STATE.unlink()
+                    except OSError:
+                        pass
+                else:
+                    BORDER_STATE.write_text(json.dumps({"original": original, "pids": pids}))
+                fcntl.flock(lockf, fcntl.LOCK_UN)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+
+
+def wrap_resource_limits(cmd: list[str]) -> list[str]:
+    """Throttle CPU/IO/RAM per Claude process so Hyprland and the desktop stay responsive."""
+    if shutil.which("systemd-run") and (os.environ.get("XDG_RUNTIME_DIR") or os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
+        return [
+            "systemd-run",
+            "--user",
+            "--scope",
+            "--quiet",
+            f"-p",
+            f"MemoryHigh={DEFAULT_MEM_HIGH}",
+            f"-p",
+            f"MemoryMax={DEFAULT_MEM_MAX}",
+            "-p",
+            "CPUWeight=50",
+            "-p",
+            "IOWeight=50",
+            "--",
+            *cmd,
+        ]
+    prefix: list[str] = []
+    if shutil.which("ionice"):
+        prefix.extend(["ionice", "-c", "2", "-n", "7"])
+    if shutil.which("nice"):
+        prefix.extend(["nice", "-n", "10"])
+    return [*prefix, *cmd]
 
 
 def invoke_claude(
@@ -159,7 +270,7 @@ def invoke_claude(
 
     try:
         proc = subprocess.run(
-            cmd,
+            wrap_resource_limits(cmd),
             input=prompt,
             text=True,
             capture_output=True,
@@ -251,7 +362,7 @@ def main() -> int:
     if fallback_model is None and active_model not in ("opus", "sonnet"):
         fallback_model = "opus"
 
-    with tinted_border():
+    with acquire_slot(), tinted_border():
         rc, data, err_msg = invoke_claude(
             prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
         )
