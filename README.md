@@ -30,7 +30,9 @@ cd ~/tandem && ./install.sh
 
 `install.sh` symlinks `~/.gemini/skills/claude` to the cloned repo (so `git pull` keeps it up to date) and appends `snippets/gemini-routing.md` to `~/.gemini/GEMINI.md` if it isn't already there.
 
-The statusline step is optional. Copy the body of `snippets/statusline-claude.sh` into `~/.gemini/antigravity-cli/statusline.sh` and add `$seg_claude` wherever you build your status line. It shows a small orange `claude <model>` segment while a call is running and for 120 seconds after it finishes.
+The statusline step is optional. Copy the body of `snippets/statusline-claude.sh` into `~/.gemini/antigravity-cli/statusline.sh` and add `$seg_claude` and `$seg_claude_ctx` wherever you build your status line. While a call is running and for 120 seconds after it finishes, they show a small orange `claude <model>` segment and a compact bar of Claude's context-window usage (`✳ ━───────── 8%`). The bar shows real context usage reported by `claude -p`. It is not your account's 5-hour or weekly quota, because Claude Code doesn't expose that locally.
+
+On Hyprland, `claude-ask` also tints the active window border Anthropic orange while `claude -p` runs and puts the original colour back afterwards. This also happens on errors, Ctrl+C, and SIGTERM.
 
 ## How it routes
 

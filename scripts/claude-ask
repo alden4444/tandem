@@ -1,17 +1,26 @@
 #!/usr/bin/env python3
-"""Wrapper around `claude -p` with session persistence, fable->opus fallback, and statusline state."""
+"""Wrapper around `claude -p` with session persistence, fable->opus fallback, statusline state,
+and a Hyprland active-border tint while Claude is working."""
 
 import argparse
 import hashlib
 import json
 import os
+import re
+import shutil
+import signal
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 CACHE_DIR = Path.home() / ".cache" / "agy-claude"
 STATE_FILE = CACHE_DIR / "state.json"
+
+BORDER_OPTION = "general:col.active_border"
+BORDER_TINT = "rgb(d77757)"
+HEX_TOKEN = re.compile(r"[0-9a-fA-F]{6}|[0-9a-fA-F]{8}")
 
 FALLBACK_TRIGGERS = (
     "spend limit",
@@ -40,6 +49,76 @@ def write_state(payload: dict) -> None:
         tmp.replace(STATE_FILE)
     except OSError:
         pass
+
+
+def read_state() -> dict:
+    try:
+        data = json.loads(STATE_FILE.read_text())
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+class Interrupted(Exception):
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def raise_interrupted(signum, _frame):
+    raise Interrupted(signum)
+
+
+def hyprctl(*args: str) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(["hyprctl", *args], capture_output=True, text=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def read_border() -> str | None:
+    """Current active border as a value hyprctl accepts back, or None if unavailable."""
+    if not os.environ.get("HYPRLAND_INSTANCE_SIGNATURE") or not shutil.which("hyprctl"):
+        return None
+    proc = hyprctl("getoption", BORDER_OPTION, "-j")
+    if proc is None or proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    gradient = data.get("gradient") if isinstance(data, dict) else None
+    if not gradient:
+        return None
+    tokens = [f"0x{tok}" if HEX_TOKEN.fullmatch(tok) else tok for tok in gradient.split()]
+    # Hyprland rejects an angle on a single colour ("0xAARRGGBB 0deg"), so keep only the colour.
+    if len(tokens) == 2 and tokens[1].endswith("deg"):
+        tokens = tokens[:1]
+    return " ".join(tokens)
+
+
+def set_border(value: str) -> None:
+    # Lua-config Hyprland uses `eval`; older releases only understand `keyword`.
+    proc = hyprctl("eval", f'hl.config({{ general = {{ col = {{ active_border = "{value}" }} }} }})')
+    output = "" if proc is None else (proc.stdout + proc.stderr).lower()
+    if proc is None or proc.returncode != 0 or "unknown request" in output or "error" in output:
+        hyprctl("keyword", BORDER_OPTION, value)
+
+
+@contextmanager
+def tinted_border():
+    original = read_border()
+    if original is None:
+        yield
+        return
+    previous = {sig: signal.signal(sig, raise_interrupted) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        set_border(BORDER_TINT)
+        yield
+    finally:
+        set_border(original)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def invoke_claude(
@@ -157,37 +236,41 @@ def main() -> int:
     mode_label = "edit" if args.edit else "read-only"
     active_model = args.model
     fallback_note = ""
+    prev_ctx_pct = read_state().get("ctx_pct")
 
     write_state({
         "status": "running",
         "model": active_model,
         "mode": mode_label,
         "pid": os.getpid(),
+        "ctx_pct": prev_ctx_pct,
         "ts": int(time.time()),
     })
-
-    rc, data, err_msg = invoke_claude(
-        prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
-    )
 
     fallback_model = args.fallback
     if fallback_model is None and active_model not in ("opus", "sonnet"):
         fallback_model = "opus"
 
-    if err_msg and should_fallback(active_model, fallback_model, err_msg):
-        original_model = active_model
-        active_model = fallback_model
-        fallback_note = f" · {original_model}->{active_model}"
-        write_state({
-            "status": "running",
-            "model": active_model,
-            "mode": mode_label,
-            "pid": os.getpid(),
-            "ts": int(time.time()),
-        })
+    with tinted_border():
         rc, data, err_msg = invoke_claude(
             prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
         )
+
+        if err_msg and should_fallback(active_model, fallback_model, err_msg):
+            original_model = active_model
+            active_model = fallback_model
+            fallback_note = f" · {original_model}->{active_model}"
+            write_state({
+                "status": "running",
+                "model": active_model,
+                "mode": mode_label,
+                "pid": os.getpid(),
+                "ctx_pct": prev_ctx_pct,
+                "ts": int(time.time()),
+            })
+            rc, data, err_msg = invoke_claude(
+                prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
+            )
 
     if err_msg or not isinstance(data, dict):
         write_state({"status": "error", "model": active_model, "ts": int(time.time())})
@@ -208,10 +291,23 @@ def main() -> int:
         active_model,
     )
 
+    usage = data.get("usage") or {}
+    ctx_tokens = (
+        (usage.get("input_tokens") or 0)
+        + (usage.get("cache_read_input_tokens") or 0)
+        + (usage.get("cache_creation_input_tokens") or 0)
+    )
+    ctx_window = next((info.get("contextWindow") or 0 for info in model_usage.values()), 0)
+    ctx_pct = max(0, min(100, round(100 * ctx_tokens / ctx_window))) if ctx_window > 0 else None
+
     write_state({
         "status": "done",
         "model": short_model_name(resolved_model),
         "mode": mode_label,
+        "ctx_pct": ctx_pct,
+        "ctx_tokens": ctx_tokens,
+        "ctx_window": ctx_window,
+        "cost_usd": data.get("total_cost_usd"),
         "ts": int(time.time()),
     })
 
@@ -221,4 +317,9 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Interrupted as exc:
+        # Border is already restored; die by the same signal so callers see the right status.
+        signal.signal(exc.signum, signal.SIG_DFL)
+        os.kill(os.getpid(), exc.signum)
