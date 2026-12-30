@@ -9,7 +9,8 @@ Gemini still does multi-file engineering, searches, browser and MCP work, builds
 ```
 SKILL.md                      skill definition and routing guidance agy loads
 scripts/claude-ask            Python wrapper around `claude -p`
-snippets/gemini-routing.md    routing rules to paste into ~/.gemini/GEMINI.md
+install.sh                    symlinks the skill and adds the routing rule
+snippets/gemini-routing.md    routing rules appended to ~/.gemini/GEMINI.md
 snippets/statusline-claude.sh optional statusline segment
 ```
 
@@ -23,12 +24,11 @@ snippets/statusline-claude.sh optional statusline segment
 ## Setup
 
 ```bash
-mkdir -p ~/.gemini/skills/claude
-cp -r SKILL.md scripts snippets ~/.gemini/skills/claude/
-chmod +x ~/.gemini/skills/claude/scripts/claude-ask
+git clone https://github.com/alden4444/tandem.git ~/tandem
+cd ~/tandem && ./install.sh
 ```
 
-Then paste the contents of `snippets/gemini-routing.md` into `~/.gemini/GEMINI.md` so Gemini knows when to call Claude.
+`install.sh` symlinks `~/.gemini/skills/claude` to the cloned repo (so `git pull` keeps it up to date) and appends `snippets/gemini-routing.md` to `~/.gemini/GEMINI.md` if it isn't already there.
 
 The statusline step is optional. Copy the body of `snippets/statusline-claude.sh` into `~/.gemini/antigravity-cli/statusline.sh` and add `$seg_claude` wherever you build your status line. It shows a small orange `claude <model>` segment while a call is running and for 120 seconds after it finishes.
 
@@ -55,8 +55,9 @@ EOF
 
 | Flag | Meaning |
 | --- | --- |
-| `--model fable\|opus\|sonnet` | Model to use. Default `opus`. |
-| `--effort low\|medium\|high\|xhigh\|max` | Reasoning effort. Default `high`. |
+| `--model <name>` | Any Claude alias (`fable`, `opus`, `sonnet`, or future families) or full model ID. Default `opus`. |
+| `--fallback <name>` | Fallback model on spend, rate, or availability errors. Defaults to `opus` for non-`opus`/`sonnet` models. |
+| `--effort <level>` | Reasoning effort (`low`, `medium`, `high`, `xhigh`, `max`). Default `high`. |
 | `--edit` | Let Claude create and modify files. |
 | `--add-dir <path>` | Give Claude access to another directory. Can be repeated. |
 | `--new` | Start a fresh session instead of resuming. |

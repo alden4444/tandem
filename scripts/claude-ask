@@ -78,13 +78,16 @@ def invoke_claude(
     if resume_id:
         cmd.extend(["--resume", resume_id])
 
-    proc = subprocess.run(
-        cmd,
-        input=prompt,
-        text=True,
-        capture_output=True,
-        cwd=cwd if os.path.isdir(cwd) else None,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            input=prompt,
+            text=True,
+            capture_output=True,
+            cwd=cwd if os.path.isdir(cwd) else None,
+        )
+    except FileNotFoundError:
+        return 127, None, "`claude` CLI not found in PATH"
 
     data = None
     try:
@@ -103,8 +106,8 @@ def invoke_claude(
     return proc.returncode, data, err_msg
 
 
-def should_fallback(model: str, err_msg: str) -> bool:
-    if model != "fable" or not err_msg:
+def should_fallback(model: str, fallback: str | None, err_msg: str) -> bool:
+    if not fallback or model == fallback or not err_msg:
         return False
     lower = err_msg.lower()
     return any(trigger in lower for trigger in FALLBACK_TRIGGERS)
@@ -112,11 +115,20 @@ def should_fallback(model: str, err_msg: str) -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Claude consultant & builder wrapper.")
-    parser.add_argument("--model", choices=["fable", "opus", "sonnet"], default="opus")
+    parser.add_argument(
+        "--model",
+        default="opus",
+        help="Any Claude alias (e.g. fable, opus, sonnet) or full model ID.",
+    )
+    parser.add_argument(
+        "--fallback",
+        default=None,
+        help="Fallback model on spend/rate/availability errors (defaults to opus for non-opus/sonnet models).",
+    )
     parser.add_argument(
         "--effort",
-        choices=["low", "medium", "high", "xhigh", "max"],
         default="high",
+        help="Reasoning effort (e.g. low, medium, high, xhigh, max).",
     )
     parser.add_argument("--add-dir", action="append", default=[], dest="add_dirs")
     parser.add_argument("--edit", action="store_true", help="Allow Claude to edit and create files.")
@@ -158,9 +170,14 @@ def main() -> int:
         prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
     )
 
-    if err_msg and should_fallback(active_model, err_msg):
-        active_model = "opus"
-        fallback_note = " · fable->opus"
+    fallback_model = args.fallback
+    if fallback_model is None and active_model not in ("opus", "sonnet"):
+        fallback_model = "opus"
+
+    if err_msg and should_fallback(active_model, fallback_model, err_msg):
+        original_model = active_model
+        active_model = fallback_model
+        fallback_note = f" · {original_model}->{active_model}"
         write_state({
             "status": "running",
             "model": active_model,
