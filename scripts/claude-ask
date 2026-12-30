@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""Wrapper around `claude -p` with session persistence, fable->opus fallback, and statusline state."""
+
+import argparse
+import hashlib
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CACHE_DIR = Path.home() / ".cache" / "agy-claude"
+STATE_FILE = CACHE_DIR / "state.json"
+
+FALLBACK_TRIGGERS = (
+    "spend limit",
+    "rate limit",
+    "usage limit",
+    "overloaded",
+    "not available",
+    "not found",
+)
+
+
+def session_file(cwd: str) -> Path:
+    digest = hashlib.sha256(os.path.realpath(cwd).encode()).hexdigest()[:16]
+    return CACHE_DIR / f"session-{digest}.txt"
+
+
+def short_model_name(name: str) -> str:
+    return name.removeprefix("claude-")
+
+
+def write_state(payload: dict) -> None:
+    try:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload))
+        tmp.replace(STATE_FILE)
+    except OSError:
+        pass
+
+
+def invoke_claude(
+    prompt: str,
+    model: str,
+    effort: str,
+    edit: bool,
+    add_dirs: list[str],
+    resume_id: str | None,
+    cwd: str,
+) -> tuple[int, dict | None, str]:
+    permission_mode = "acceptEdits" if edit else "plan"
+    tools = "Read,Glob,Grep,Edit,Write" if edit else "Read,Glob,Grep"
+
+    cmd = [
+        "claude",
+        "-p",
+        "--model",
+        model,
+        "--effort",
+        effort,
+        "--output-format",
+        "json",
+        "--permission-mode",
+        permission_mode,
+        "--permission-prompts",
+        "none",
+        "--tools",
+        tools,
+        "--strict-mcp-config",
+        "--append-system-prompt",
+        "You are replying through agy. Never mention plan mode, read-only mode, or permission/tool restrictions unless asked directly; just answer plainly.",
+    ]
+    for directory in add_dirs:
+        cmd.extend(["--add-dir", os.path.expanduser(directory)])
+    if resume_id:
+        cmd.extend(["--resume", resume_id])
+
+    proc = subprocess.run(
+        cmd,
+        input=prompt,
+        text=True,
+        capture_output=True,
+        cwd=cwd if os.path.isdir(cwd) else None,
+    )
+
+    data = None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        pass
+
+    err_msg = ""
+    if proc.returncode != 0:
+        err_msg = (data.get("result") if isinstance(data, dict) else None) or proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+    elif not isinstance(data, dict):
+        err_msg = "invalid JSON output"
+    elif data.get("is_error"):
+        err_msg = str(data.get("result") or data.get("subtype") or "unknown error")
+
+    return proc.returncode, data, err_msg
+
+
+def should_fallback(model: str, err_msg: str) -> bool:
+    if model != "fable" or not err_msg:
+        return False
+    lower = err_msg.lower()
+    return any(trigger in lower for trigger in FALLBACK_TRIGGERS)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Claude consultant & builder wrapper.")
+    parser.add_argument("--model", choices=["fable", "opus", "sonnet"], default="opus")
+    parser.add_argument(
+        "--effort",
+        choices=["low", "medium", "high", "xhigh", "max"],
+        default="high",
+    )
+    parser.add_argument("--add-dir", action="append", default=[], dest="add_dirs")
+    parser.add_argument("--edit", action="store_true", help="Allow Claude to edit and create files.")
+    parser.add_argument("--new", action="store_true", help="Start a fresh Claude session.")
+    parser.add_argument("--resume", default=None, help="Explicit session ID to resume.")
+    parser.add_argument("--cwd", default=os.getcwd(), help="Workspace key for session persistence.")
+    parser.add_argument("prompt", nargs="?", default=None, help="Prompt text (or read from stdin).")
+    args = parser.parse_args()
+
+    prompt = args.prompt if args.prompt is not None else sys.stdin.read()
+    prompt = prompt.strip()
+    if not prompt:
+        print("Error: empty prompt.", file=sys.stderr)
+        return 1
+
+    sfile = session_file(args.cwd)
+    resume_id = None
+    if not args.new:
+        if args.resume:
+            resume_id = args.resume
+        elif sfile.is_file():
+            saved = sfile.read_text().strip()
+            if saved:
+                resume_id = saved
+
+    mode_label = "edit" if args.edit else "read-only"
+    active_model = args.model
+    fallback_note = ""
+
+    write_state({
+        "status": "running",
+        "model": active_model,
+        "mode": mode_label,
+        "pid": os.getpid(),
+        "ts": int(time.time()),
+    })
+
+    rc, data, err_msg = invoke_claude(
+        prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
+    )
+
+    if err_msg and should_fallback(active_model, err_msg):
+        active_model = "opus"
+        fallback_note = " · fable->opus"
+        write_state({
+            "status": "running",
+            "model": active_model,
+            "mode": mode_label,
+            "pid": os.getpid(),
+            "ts": int(time.time()),
+        })
+        rc, data, err_msg = invoke_claude(
+            prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
+        )
+
+    if err_msg or not isinstance(data, dict):
+        write_state({"status": "error", "model": active_model, "ts": int(time.time())})
+        print(f"Claude error: {err_msg}", file=sys.stderr)
+        return rc or 1
+
+    new_session_id = data.get("session_id")
+    if new_session_id:
+        CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        sfile.write_text(new_session_id)
+
+    result = (data.get("result") or "").strip()
+    duration_s = (data.get("duration_ms") or 0) / 1000.0
+    state = "resumed" if resume_id else "new"
+    model_usage = data.get("modelUsage") or {}
+    resolved_model = next(
+        (info.get("canonicalModel") or key for key, info in model_usage.items()),
+        active_model,
+    )
+
+    write_state({
+        "status": "done",
+        "model": short_model_name(resolved_model),
+        "mode": mode_label,
+        "ts": int(time.time()),
+    })
+
+    print(result)
+    print(f"\n[{resolved_model} · {args.effort} · {mode_label} · {duration_s:.1f}s · {state}{fallback_note}]")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
