@@ -51,18 +51,18 @@ Pick the model based on **cognitive role**, not context size:
 EOF
 ```
 
-- **Waiting notice:** Right before calling `claude-ask` (and if it runs in the background), always output one crisp line in chat: `> 🔸 Waiting for Claude to <short task>…` and pass `--task "<short task>"` so the bottom status bar also shows `✳ Waiting for Claude to <short task>…` in Anthropic orange (`#D77757`).
+- **Waiting notice:** Right before calling `claude-ask` (and if it runs in the background), always output one crisp line in chat: `Waiting for Claude to <short task>…` (no emoji) and pass `--task "<short task>"` so the bottom status bar renders the full `Waiting for Claude to <short task>…` text in Anthropic orange (`#D77757`).
 
 - **Sessions:** Scoped per working directory—a new chat in the same folder keeps Claude's context, while any different folder starts a fresh session. Pass `--new` to reset within the same folder.
 - **Safety:** Default is read-only (`plan`, `Read,Glob,Grep`). `--edit` enables `acceptEdits` (`Read,Glob,Grep,Edit,Write`, no headless `Bash`—Gemini runs all shell commands, builds, and tests).
 - **Errors:** If `claude-ask` exits non-zero, surface the error verbatim.
 
-## Clean Orange Attribution
+## Clean Attribution
 
-`agy` renders chat replies as Markdown (not raw ANSI), while `statusline.sh` renders a muted terracotta-orange (`#e08a58`) Claude segment automatically while Claude runs and for 120s after it answers. Inside chat replies, present Claude's output cleanly as a single blockquote headed with a small orange marker so it stands out immediately without cluttering the colourscheme:
+`agy` renders chat replies as Markdown (not raw ANSI), so individual chat lines cannot be tinted orange—only `statusline.sh` renders true Anthropic orange (`#D77757`) for the full `Waiting for Claude to <task>…` text while waiting. Inside chat replies, present Claude's output as a clean blockquote with no emoji:
 
 ```markdown
-> 🔸 **Claude · opus-5.5** *(high · edit)*
+> **Claude · opus-5.5** *(high · edit)*
 >
 > <Claude's response>
 ```
