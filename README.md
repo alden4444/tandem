@@ -1,4 +1,4 @@
-# agy-claude-skill
+# Tandem
 
 A personal skill for the Antigravity CLI (`agy`) that lets Gemini hand work to Claude Code without leaving the same TUI. It runs your local `claude -p` CLI, so it uses the Claude seat or plan you already have. There's no API key and no MCP server.
 
