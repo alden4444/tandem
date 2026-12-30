@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,6 @@ from contextlib import contextmanager
 from pathlib import Path
 
 CACHE_DIR = Path.home() / ".cache" / "agy-claude"
-STATE_FILE = CACHE_DIR / "state.json"
 SLOTS_DIR = CACHE_DIR / "slots"
 
 DEFAULT_MAX_CONCURRENT = int(os.environ.get("CLAUDE_ASK_MAX_CONCURRENT", "2") or "2")
@@ -38,23 +38,38 @@ def session_file(cwd: str) -> Path:
     return CACHE_DIR / f"session-{digest}.txt"
 
 
+def state_file() -> Path:
+    """Scope statusline state per agy chat so other open agy windows never see it."""
+    for var in ("ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_ROOT_CONVERSATION_ID"):
+        conv_id = re.sub(r"[^A-Za-z0-9._-]", "_", os.environ.get(var, "").strip())
+        if conv_id:
+            return CACHE_DIR / f"state-{conv_id}.json"
+    return CACHE_DIR / "state.json"
+
+
 def short_model_name(name: str) -> str:
     return name.removeprefix("claude-")
 
 
+def short_error(msg: str, limit: int = 80) -> str:
+    text = " ".join("".join(ch if ch.isprintable() else " " for ch in msg).split()) or "unknown error"
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def write_state(payload: dict) -> None:
+    path = state_file()
     try:
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         tmp.write_text(json.dumps(payload))
-        tmp.replace(STATE_FILE)
+        tmp.replace(path)
     except OSError:
         pass
 
 
 def read_state() -> dict:
     try:
-        data = json.loads(STATE_FILE.read_text())
+        data = json.loads(state_file().read_text())
     except (OSError, json.JSONDecodeError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -274,7 +289,14 @@ def main() -> int:
             )
 
     if err_msg or not isinstance(data, dict):
-        write_state({"status": "error", "model": active_model, "session_key": sfile.name, "ts": int(time.time())})
+        write_state({
+            "status": "error",
+            "model": active_model,
+            "task": args.task.strip(),
+            "session_key": sfile.name,
+            "error": short_error(err_msg),
+            "ts": int(time.time()),
+        })
         print(f"Claude error: {err_msg}", file=sys.stderr)
         return rc or 1
 
