@@ -11,7 +11,9 @@ mkdir -p "$(dirname "$SKILL_DIR")"
 if [[ -L "$SKILL_DIR" ]]; then
     ln -sfn "$REPO_DIR" "$SKILL_DIR"
 elif [[ -e "$SKILL_DIR" ]]; then
-    backup="${SKILL_DIR}.bak.$(date +%Y%m%d%H%M%S)"
+    backup_dir="$HOME/.cache/agy-claude/backups"
+    mkdir -p "$backup_dir"
+    backup="$backup_dir/claude.bak.$(date +%Y%m%d%H%M%S)"
     mv "$SKILL_DIR" "$backup"
     ln -s "$REPO_DIR" "$SKILL_DIR"
     echo "Backed up existing skill to $backup"
