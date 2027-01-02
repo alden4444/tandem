@@ -44,7 +44,7 @@ Pick the model based on **cognitive role**, not context size:
 ```bash
 ~/.gemini/skills/claude/scripts/claude-ask \
   --model opus --effort high \
-  [--edit] \
+  [--edit] [--mcp] \
   --task "<short plain-English task>" \
   --add-dir /path/to/repo <<'EOF'
 <task or prompt>
@@ -54,7 +54,7 @@ EOF
 - **Waiting notice:** Right before calling `claude-ask` (and if it runs in the background), always output one crisp line in chat: `Waiting for Claude to <short task>…` (no emoji) and pass `--task "<short task>"` so the bottom status bar renders the full `Waiting for Claude to <short task>…` text in Anthropic orange (`#D77757`).
 
 - **Sessions:** Scoped per working directory—a new chat in the same folder keeps Claude's context, while any different folder starts a fresh session. Pass `--new` to reset within the same folder.
-- **Safety:** Default is read-only (`plan`, `Read,Glob,Grep`). `--edit` enables `acceptEdits` (`Read,Glob,Grep,Edit,Write`, no headless `Bash`—Gemini runs all shell commands, builds, and tests).
+- **Safety:** Default is read-only (`plan`, `Read,Glob,Grep`). `--edit` enables `acceptEdits` (`Read,Glob,Grep,Edit,Write`, no headless `Bash`—Gemini runs all shell commands, builds, and tests). `--mcp` enables Claude's configured MCP servers (e.g. Paper, Mobbin, Shaders) plus `Skill`/`ToolSearch`.
 - **Errors:** If `claude-ask` exits non-zero, surface the error verbatim.
 
 ## Clean Attribution

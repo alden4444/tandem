@@ -136,12 +136,23 @@ def invoke_claude(
     model: str,
     effort: str,
     edit: bool,
+    mcp: bool,
     add_dirs: list[str],
     resume_id: str | None,
     cwd: str,
 ) -> tuple[int, dict | None, str]:
-    permission_mode = "acceptEdits" if edit else "plan"
-    tools = "Read,Glob,Grep,Edit,Write" if edit else "Read,Glob,Grep"
+    if edit:
+        permission_mode = "acceptEdits"
+        base_tools = ["Read", "Glob", "Grep", "Edit", "Write"]
+    elif mcp:
+        permission_mode = "dontAsk"
+        base_tools = ["Read", "Glob", "Grep"]
+    else:
+        permission_mode = "plan"
+        base_tools = ["Read", "Glob", "Grep"]
+
+    if mcp:
+        base_tools.extend(["Skill", "ToolSearch"])
 
     cmd = [
         "claude",
@@ -157,11 +168,18 @@ def invoke_claude(
         "--permission-prompts",
         "none",
         "--tools",
-        tools,
-        "--strict-mcp-config",
+        ",".join(base_tools),
+    ]
+    if mcp:
+        paper_cfg = json.dumps({"mcpServers": {"paper": {"command": os.path.expanduser("~/.paper/bin/paper"), "args": ["mcp"]}}})
+        cmd.extend(["--strict-mcp-config", "--mcp-config", paper_cfg, "--allowedTools", ",".join([*base_tools, "mcp__paper__*"])])
+    else:
+        cmd.append("--strict-mcp-config")
+
+    cmd.extend([
         "--append-system-prompt",
         "You are replying through agy. Never mention plan mode, read-only mode, or permission/tool restrictions unless asked directly; just answer plainly.",
-    ]
+    ])
     for directory in add_dirs:
         cmd.extend(["--add-dir", os.path.expanduser(directory)])
     if resume_id:
@@ -221,6 +239,7 @@ def main() -> int:
     )
     parser.add_argument("--add-dir", action="append", default=[], dest="add_dirs")
     parser.add_argument("--edit", action="store_true", help="Allow Claude to edit and create files.")
+    parser.add_argument("--mcp", action="store_true", help="Enable configured MCP servers and skills (e.g. Paper, Mobbin).")
     parser.add_argument("--new", action="store_true", help="Start a fresh Claude session.")
     parser.add_argument("--resume", default=None, help="Explicit session ID to resume.")
     parser.add_argument("--cwd", default=os.getcwd(), help="Workspace directory for session isolation.")
@@ -244,7 +263,7 @@ def main() -> int:
             if saved:
                 resume_id = saved
 
-    mode_label = "edit" if args.edit else "read-only"
+    mode_label = ("edit+mcp" if args.mcp else "edit") if args.edit else ("mcp" if args.mcp else "read-only")
     active_model = args.model
     fallback_note = ""
     prev_state = read_state()
@@ -267,7 +286,7 @@ def main() -> int:
         })
 
         rc, data, err_msg = invoke_claude(
-            prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
+            prompt, active_model, args.effort, args.edit, args.mcp, args.add_dirs, resume_id, args.cwd
         )
 
         if err_msg and should_fallback(active_model, fallback_model, err_msg):
@@ -285,7 +304,7 @@ def main() -> int:
                 "ts": int(time.time()),
             })
             rc, data, err_msg = invoke_claude(
-                prompt, active_model, args.effort, args.edit, args.add_dirs, resume_id, args.cwd
+                prompt, active_model, args.effort, args.edit, args.mcp, args.add_dirs, resume_id, args.cwd
             )
 
     if err_msg or not isinstance(data, dict):
